@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Feedback - Frontend (Form + Live List)</title>
+
+  <!-- Tailwind for quick styling -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <style>
+    /* small visual tweaks */
+    body { background: #f3f4f6; }
+    .notice { font-size: 0.9rem; color: #374151; }
+  </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-6">
+  <div class="w-full max-w-xl">
+    <div class="bg-white rounded-lg shadow p-6 mb-4">
+      <h1 class="text-2xl font-bold text-blue-600 mb-2">Submit Feedback</h1>
+      <p class="notice mb-4">This form will try to send data to <code>/api/feedback</code>. If that endpoint is unreachable the data will be saved locally (localStorage) so you can still test the UI.</p>
+
+      <form id="feedbackForm" class="space-y-4" novalidate>
+        <div>
+          <label for="name" class="block font-medium mb-1">Name <span class="text-red-500">*</span></label>
+          <input id="name" name="name" required minlength="2"
+            class="w-full px-3 py-2 border rounded focus:outline-none focus:ring"/>
+          <p id="nameError" class="text-red-500 text-sm mt-1 hidden">Please enter your name (min 2 characters).</p>
+        </div>
+
+        <div>
+          <label for="comment" class="block font-medium mb-1">Comment</label>
+          <textarea id="comment" name="comment" rows="4"
+            class="w-full px-3 py-2 border rounded focus:outline-none focus:ring"
+            placeholder="Write your feedback..."></textarea>
+        </div>
+
+        <div class="flex items-center gap-3">
+          <button type="submit" id="submitBtn" class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700">
+            Submit
+          </button>
+          <button type="button" id="refreshBtn" class="bg-gray-200 px-3 py-2 rounded">Refresh List</button>
+          <div id="status" class="ml-auto text-sm text-gray-600"></div>
+        </div>
+      </form>
+    </div>
+
+    <div id="feedbackContainer" class="bg-white rounded-lg shadow p-6">
+      <h2 class="text-xl font-semibold mb-3">Feedback (Live)</h2>
+      <div id="feedbackList" class="space-y-3">
+        <!-- feedback items injected here -->
+      </div>
+
+      <div id="noData" class="text-gray-500 text-center py-6 hidden">
+        No feedback yet. Be the first to submit!
+      </div>
+    </div>
+
+    <p class="text-xs text-gray-500 mt-3">
+      Tip: To test with a real backend use a Next.js API route at <code>/api/feedback</code> that accepts POST (save) and GET (list). If the node server is on another origin, set `API_BASE` below to that origin and enable CORS on the server.
+    </p>
+  </div>
+
+  <script>
+    (function () {
+      // Configuration: API base path. Change if your Next.js app runs on a different origin
+      const API_BASE = ''; // '' = same origin, or e.g. 'http://localhost:3000'
+
+      // DOM elements
+      const form = document.getElementById('feedbackForm');
+      const nameInput = document.getElementById('name');
+      const commentInput = document.getElementById('comment');
+      const submitBtn = document.getElementById('submitBtn');
+      const statusEl = document.getElementById('status');
+      const feedbackListEl = document.getElementById('feedbackList');
+      const noDataEl = document.getElementById('noData');
+      const refreshBtn = document.getElementById('refreshBtn');
+      const nameError = document.getElementById('nameError');
+
+      const LOCAL_KEY = 'feedback_local_store_v1';
+      const API_ENDPOINT = API_BASE + '/api/feedback';
+
+      // Helpers
+      function showStatus(msg, ok = true) {
+        statusEl.textContent = msg;
+        statusEl.style.color = ok ? '#065f46' : '#b91c1c';
+        setTimeout(() => { if (statusEl.textContent === msg) statusEl.textContent = ''; }, 4000);
+      }
+
+      function validateForm() {
+        const name = nameInput.value.trim();
+        if (name.length < 2) {
+          nameError.classList.remove('hidden');
+          return false;
+        } else {
+          nameError.classList.add('hidden');
+          return true;
+        }
+      }
+
+      // Render functions
+      function renderList(items) {
+        feedbackListEl.innerHTML = '';
+        if (!items || items.length === 0) {
+          noDataEl.classList.remove('hidden');
+          return;
+        }
+        noDataEl.classList.add('hidden');
+
+        // newest first
+        items.slice().reverse().forEach(item => {
+          const wrap = document.createElement('div');
+          wrap.className = 'border rounded p-3 bg-gray-50';
+          const head = document.createElement('div');
+          head.className = 'flex items-baseline justify-between';
+          const name = document.createElement('div');
+          name.innerHTML = '<strong>' + escapeHtml(item.name) + '</strong> <span class="text-xs text-gray-500 ml-2">' + (new Date(item.createdAt).toLocaleString()) + '</span>';
+          const source = document.createElement('div');
+          source.className = 'text-xs text-gray-400';
+          source.textContent = item._savedToServer ? 'server' : 'local';
+          head.appendChild(name);
+          head.appendChild(source);
+
+          const comment = document.createElement('div');
+          comment.className = 'mt-2 text-gray-800';
+          comment.textContent = item.comment || '—';
+
+          wrap.appendChild(head);
+          wrap.appendChild(comment);
+          feedbackListEl.appendChild(wrap);
+        });
+      }
+
+      function escapeHtml(str = '') {
+        return str.replace(/[&<>"'`=\/]/g, function (s) {
+          return ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;',
+            "'": '&#39;', '/': '&#x2F;', '`': '&#x60;', '=': '&#x3D;'
+          })[s];
+        });
+      }
+
+      // Local storage helpers (fallback)
+      function loadLocal() {
+        try {
+          const raw = localStorage.getItem(LOCAL_KEY);
+          return raw ? JSON.parse(raw) : [];
+        } catch (e) { return []; }
+      }
+
+      function saveLocal(item) {
+        const arr = loadLocal();
+        arr.push(item);
+        localStorage.setItem(LOCAL_KEY, JSON.stringify(arr));
+      }
+
+      // Try fetch -> POST to server, fallback to local storage when network or server error
+      async function submitFeedback(payload) {
+        // Send to server
+        try {
+          const res = await fetch(API_ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+
+          if (!res.ok) {
+            // server returned error - treat as failure
+            const text = await res.text().catch(() => res.statusText);
+            throw new Error('Server error: ' + text);
+          }
+          // success: read stored item from server (server may return stored doc)
+          const saved = await res.json();
+          saved._savedToServer = true;
+          return { ok: true, item: saved };
+        } catch (err) {
+          // fallback: save locally
+          payload._savedToServer = false;
+          saveLocal(payload);
+          return { ok: false, error: err.message || 'Network/server error', item: payload };
+        }
+      }
+
+      // Try to GET list from server, fallback to local
+      async function fetchFeedbackList() {
+        // first try server
+        try {
+          const res = await fetch(API_ENDPOINT, { method: 'GET' });
+          if (res.ok) {
+            const data = await res.json();
+            // mark server items
+            const normalized = (Array.isArray(data) ? data : []).map(d => ({ ...d, _savedToServer: true }));
+            // merge with local unsynced items
+            const local = loadLocal().map(x => ({ ...x, _savedToServer: false }));
+            return normalized.concat(local);
+          } else {
+            throw new Error('Server returned ' + res.status);
+          }
+        } catch (err) {
+          // fallback to local only
+          const local = loadLocal();
+          return local;
+        }
+      }
+
+      // Submit handler
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!validateForm()) {
+          showStatus('Please fix validation errors.', false);
+          return;
+        }
+
+        const payload = {
+          name: nameInput.value.trim(),
+          comment: commentInput.value.trim(),
+          createdAt: new Date().toISOString()
+        };
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Submitting...';
+
+        const result = await submitFeedback(payload);
+
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Submit';
+
+        if (result.ok) {
+          showStatus('Saved to server ✅', true);
+        } else {
+          showStatus('Saved locally (server unavailable) ⚠️', false);
+        }
+
+        // Clear form
+        nameInput.value = '';
+        commentInput.value = '';
+
+        // Refresh list
+        loadAndRender();
+      });
+
+      // Refresh button
+      refreshBtn.addEventListener('click', loadAndRender);
+
+      // Load and render helper
+      async function loadAndRender() {
+        feedbackListEl.innerHTML = '<div class="py-6 text-center text-gray-500">Loading…</div>';
+        const items = await fetchFeedbackList();
+        renderList(items);
+      }
+
+      // Initial load
+      loadAndRender();
+
+      // Expose a simple helper to clear local fallback (useful while testing)
+      window._feedbackFrontend = {
+        clearLocal: () => { localStorage.removeItem(LOCAL_KEY); loadAndRender(); },
+        debugLocal: () => console.log('local:', loadLocal())
+      };
+
+      // Informational: If you will use this with a Next.js API route, here's an example server expectation:
+      /* 
+        Example Next.js API route (/pages/api/feedback.js or /app/api/feedback/route.js):
+        
+        POST: read JSON body, validate required fields, save with Mongoose (name, comment, createdAt), respond with saved doc (201).
+        GET: query Feedback collection, return array of items (200).
+        
+        If your API runs on a different origin, set API_BASE above to that origin (e.g. 'http://localhost:3000') and enable CORS on the server (or use same-origin).
+      */
+    })();
+  </script>
+</body>
+</html>
+
